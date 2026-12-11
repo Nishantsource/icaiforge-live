@@ -1133,15 +1133,8 @@ export default function Home() {
     const fileName = `${bankItem.topic.replace(/\s+/g, "_")}_ICAI_${bankItem.mode}_${type}.pdf`;
 
     if (isInsideTelegramWebView()) {
-      const pdfDataUri = docPdf.output("datauristring");
-      const newWin = window.open();
-      if (newWin) {
-        newWin.document.write(
-          `<iframe width="100%" height="100%" style="border:none;" src="${pdfDataUri}"></iframe>`
-        );
-      }
       setTgBrowserNotice(
-        `Telegram in-app browser mein direct file save block hoti hai — PDF download karne ke liye "Open in Chrome" dabayein.`
+        `Telegram in-app browser mein direct PDF file save block hoti hai — "${fileName}" download karne ke liye "Open in Chrome ↗" dabayein (aapka login aur paper pehle se saved hai).`
       );
       return;
     }
