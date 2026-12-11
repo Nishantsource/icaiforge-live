@@ -29,7 +29,10 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
+// STRICT OWNER WHITELIST (Only your verified Gmail & Telegram ID)
 const ADMIN_EMAILS = ["nishantkumar35830@gmail.com"];
+const ADMIN_TELEGRAM_IDS = ["8820731972"];
+
 const MAX_FREE_TOPICS = 2;
 const RAZORPAY_LINK = "https://rzp.io/rzp/icaiforge-pro";
 
@@ -89,6 +92,31 @@ interface UserProfile {
   isPro: boolean;
   hasNotesAccess: boolean;
   isAdmin?: boolean;
+}
+
+// Persistent Hardware + Browser Fingerprint ID so switching email/phone/browser tab cannot reset free quota
+function getOrCreateDeviceId(): string {
+  if (typeof window === "undefined") return "server_device";
+  let devId = localStorage.getItem("icaiforge_hardware_id");
+  if (!devId) {
+    const rawSig = [
+      navigator.userAgent,
+      navigator.language,
+      screen.width,
+      screen.height,
+      screen.colorDepth,
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+    ].join("|");
+    let hash = 0;
+    for (let i = 0; i < rawSig.length; i++) {
+      hash = (hash << 5) - hash + rawSig.charCodeAt(i);
+      hash |= 0;
+    }
+    devId = `dev_${Math.abs(hash)}_${Date.now().toString(36)}`;
+    localStorage.setItem("icaiforge_hardware_id", devId);
+    document.cookie = `icaiforge_hw=${devId}; path=/; max-age=31536000; SameSite=Lax`;
+  }
+  return devId;
 }
 
 function renderHighlightedKeywords(text: string) {
@@ -157,7 +185,7 @@ export default function Home() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isTelegramEnv, setIsTelegramEnv] = useState(false);
   const [tgInitData, setTgInitData] = useState("");
-  const [tgUserPreview, setTgUserPreview] = useState<{ name: string; username?: string } | null>(null);
+  const [tgUserPreview, setTgUserPreview] = useState<{ id?: string; name: string; username?: string } | null>(null);
 
   const [phoneInput, setPhoneInput] = useState("");
   const [optionalEmailInput, setOptionalEmailInput] = useState("");
@@ -172,6 +200,7 @@ export default function Home() {
 
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [clientIp, setClientIp] = useState("unknown");
+  const [deviceId, setDeviceId] = useState("unknown_dev");
 
   const [adGateState, setAdGateState] = useState<{
     open: boolean;
@@ -213,6 +242,9 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    const hwId = getOrCreateDeviceId();
+    setDeviceId(hwId);
+
     fetch("https://api.ipify.org?format=json")
       .then((res) => res.json())
       .then((data) => setClientIp(data.ip.replace(/\./g, "_")))
@@ -228,6 +260,7 @@ export default function Home() {
       const u = tg.initDataUnsafe?.user;
       if (u) {
         setTgUserPreview({
+          id: String(u.id),
           name: [u.first_name, u.last_name].filter(Boolean).join(" ") || "Telegram Aspirant",
           username: u.username,
         });
@@ -237,8 +270,15 @@ export default function Home() {
     const sessionUser = sessionStorage.getItem("icaiforge_session_user");
     if (sessionUser) {
       const parsedUser: UserProfile = JSON.parse(sessionUser);
-      setUser(parsedUser);
-      loadSavedPapers(parsedUser.email);
+      // Re-verify owner whitelist on reload
+      const isOwner =
+        ADMIN_EMAILS.includes((parsedUser.email || "").toLowerCase().trim()) ||
+        ADMIN_TELEGRAM_IDS.includes(String(parsedUser.telegramId || "").trim());
+      const upgraded = isOwner
+        ? { ...parsedUser, isAdmin: true, isPro: true, hasNotesAccess: true }
+        : parsedUser;
+      setUser(upgraded);
+      loadSavedPapers(upgraded.email);
     }
 
     if (typeof window !== "undefined" && window.location.search.includes("payment=success")) {
@@ -303,64 +343,107 @@ export default function Home() {
     phone: string;
     telegramId?: string;
   }) => {
-    const email = baseUser.email.toLowerCase();
+    const email = baseUser.email.toLowerCase().trim();
     const cleanPhone = baseUser.phone;
-    const isAdmin = ADMIN_EMAILS.includes(email);
+    const cleanTgId = String(baseUser.telegramId || "").trim();
+    const hwId = getOrCreateDeviceId();
 
+    // STRICT OWNER CHECK (Telegram ID 8820731972 OR nishantkumar35830@gmail.com)
+    const isAdmin =
+      ADMIN_EMAILS.includes(email) ||
+      (cleanTgId !== "" && ADMIN_TELEGRAM_IDS.includes(cleanTgId));
+
+    // If Owner, clear any old local test locks and grant full Lifetime Pro
+    if (isAdmin) {
+      localStorage.removeItem("icaiforge_device_downloads");
+      const ownerUser: UserProfile = {
+        name: baseUser.name,
+        email,
+        phone: cleanPhone,
+        telegramId: cleanTgId || undefined,
+        downloadedTopicIds: [],
+        isPro: true,
+        hasNotesAccess: true,
+        isAdmin: true,
+      };
+      sessionStorage.setItem("icaiforge_session_user", JSON.stringify(ownerUser));
+      setUser(ownerUser);
+      loadSavedPapers(email);
+      return;
+    }
+
+    // 4-WAY ANTI-BYPASS CHECK FOR STUDENTS (Device + Telegram ID + Phone + Email)
     let downloadedIds: string[] = JSON.parse(localStorage.getItem("icaiforge_device_downloads") || "[]");
-    let isProUser = isAdmin;
-    let notesUnlocked = isAdmin;
+    let isProUser = false;
+    let notesUnlocked = false;
 
-    if (!isAdmin) {
-      try {
-        const phoneSnap = await getDoc(doc(db, "claimed_phones", cleanPhone));
-        const userSnap = await getDoc(doc(db, "users", email));
-
-        if (userSnap.exists()) {
-          const uData = userSnap.data();
-          if (uData.isPro) isProUser = true;
-          if (uData.hasNotesAccess || uData.isPro) notesUnlocked = true;
-        }
-        if (phoneSnap.exists() && (phoneSnap.data().isPro || phoneSnap.data().hasNotesAccess)) {
-          isProUser = true;
-          notesUnlocked = true;
-        }
-
-        const phoneCount = phoneSnap.exists() ? phoneSnap.data().downloadCount || 0 : 0;
-        const userCount = userSnap.exists() ? userSnap.data().downloadCount || 0 : 0;
-        const maxUsed = Math.max(downloadedIds.length, phoneCount, userCount);
-
-        if (maxUsed >= MAX_FREE_TOPICS && downloadedIds.length < MAX_FREE_TOPICS) {
-          downloadedIds = Array.from({ length: maxUsed }, (_, idx) => `locked_${idx}`);
-        }
-
-        await setDoc(
-          doc(db, "users", email),
-          {
-            name: baseUser.name,
-            email,
-            phone: cleanPhone,
-            telegramId: baseUser.telegramId || null,
-            isPro: isProUser,
-            hasNotesAccess: notesUnlocked,
-            lastLoginAt: Date.now(),
-          },
-          { merge: true }
-        );
-      } catch (dbErr) {
-        console.log("Firestore check fallback:", dbErr);
+    try {
+      const checks = [
+        getDoc(doc(db, "claimed_phones", cleanPhone)),
+        getDoc(doc(db, "users", email)),
+        getDoc(doc(db, "claimed_devices", hwId)),
+      ];
+      if (cleanTgId) {
+        checks.push(getDoc(doc(db, "claimed_telegram", cleanTgId)));
       }
+
+      const [phoneSnap, userSnap, deviceSnap, tgSnap] = await Promise.all(checks);
+
+      if (userSnap.exists()) {
+        const uData = userSnap.data();
+        if (uData.isPro) isProUser = true;
+        if (uData.hasNotesAccess || uData.isPro) notesUnlocked = true;
+      }
+      if (phoneSnap.exists() && (phoneSnap.data().isPro || phoneSnap.data().hasNotesAccess)) {
+        isProUser = true;
+        notesUnlocked = true;
+      }
+      if (tgSnap && tgSnap.exists() && (tgSnap.data().isPro || tgSnap.data().hasNotesAccess)) {
+        isProUser = true;
+        notesUnlocked = true;
+      }
+
+      const phoneCount = phoneSnap.exists() ? phoneSnap.data().downloadCount || 0 : 0;
+      const userCount = userSnap.exists() ? userSnap.data().downloadCount || 0 : 0;
+      const deviceCount = deviceSnap.exists() ? deviceSnap.data().downloadCount || 0 : 0;
+      const tgCount = tgSnap && tgSnap.exists() ? tgSnap.data().downloadCount || 0 : 0;
+
+      // Take the highest usage count across ALL identifiers so switching number/email/app cannot reset free credits
+      const maxUsed = Math.max(downloadedIds.length, phoneCount, userCount, deviceCount, tgCount);
+
+      if (maxUsed > downloadedIds.length) {
+        downloadedIds = Array.from({ length: maxUsed }, (_, idx) => `locked_${idx}`);
+        localStorage.setItem("icaiforge_device_downloads", JSON.stringify(downloadedIds));
+      }
+
+      await setDoc(
+        doc(db, "users", email),
+        {
+          name: baseUser.name,
+          email,
+          phone: cleanPhone,
+          telegramId: cleanTgId || null,
+          deviceId: hwId,
+          downloadCount: maxUsed,
+          isPro: isProUser,
+          hasNotesAccess: notesUnlocked,
+          lastLoginAt: Date.now(),
+        },
+        { merge: true }
+      );
+    } catch (dbErr) {
+      console.log("Firestore check fallback:", dbErr);
     }
 
     const newUser: UserProfile = {
       name: baseUser.name,
       email,
       phone: cleanPhone,
-      telegramId: baseUser.telegramId,
+      telegramId: cleanTgId || undefined,
       downloadedTopicIds: downloadedIds,
       isPro: isProUser,
       hasNotesAccess: notesUnlocked,
-      isAdmin,
+      isAdmin: false,
     };
 
     sessionStorage.setItem("icaiforge_session_user", JSON.stringify(newUser));
@@ -585,7 +668,7 @@ export default function Home() {
         body: JSON.stringify({
           email: user.email,
           hasNotesAccess: user.hasNotesAccess,
-          isPro: user.isPro,
+          isPro: user.isPro || user.isAdmin,
         }),
       });
 
@@ -626,18 +709,37 @@ export default function Home() {
       setSavedLibrary(updatedLib);
       sessionStorage.setItem("icaiforge_session_library", JSON.stringify(updatedLib));
 
+      // Sync usage across Phone, Email, Device ID, and Telegram ID simultaneously
       try {
         const newCount = updatedIds.length;
-        await setDoc(
-          doc(db, "claimed_phones", user.phone),
-          { email: user.email, ip: clientIp, downloadCount: newCount, updatedAt: Date.now() },
-          { merge: true }
-        );
-        await setDoc(
-          doc(db, "users", user.email),
-          { downloadCount: newCount, phone: user.phone, ip: clientIp },
-          { merge: true }
-        );
+        const hwId = deviceId || getOrCreateDeviceId();
+        const writes = [
+          setDoc(
+            doc(db, "claimed_phones", user.phone),
+            { email: user.email, deviceId: hwId, ip: clientIp, downloadCount: newCount, updatedAt: Date.now() },
+            { merge: true }
+          ),
+          setDoc(
+            doc(db, "claimed_devices", hwId),
+            { email: user.email, phone: user.phone, ip: clientIp, downloadCount: newCount, updatedAt: Date.now() },
+            { merge: true }
+          ),
+          setDoc(
+            doc(db, "users", user.email),
+            { downloadCount: newCount, phone: user.phone, deviceId: hwId, ip: clientIp },
+            { merge: true }
+          ),
+        ];
+        if (user.telegramId) {
+          writes.push(
+            setDoc(
+              doc(db, "claimed_telegram", user.telegramId),
+              { email: user.email, phone: user.phone, deviceId: hwId, downloadCount: newCount, updatedAt: Date.now() },
+              { merge: true }
+            )
+          );
+        }
+        await Promise.all(writes);
       } catch {}
     }
 
@@ -1336,7 +1438,7 @@ export default function Home() {
                 <div className="sm:col-span-2 relative" ref={topicBoxRef}>
                   <div className="flex items-center justify-between mb-2">
                     <label className="text-sm font-medium text-gray-300">
-                      4. Chapter / Topic Scope
+4. Chapter / Topic Scope
                     </label>
                     <span className={`text-[11px] font-bold px-2 py-0.5 rounded ${
                       scopeMode === "TOPIC_ONLY"
