@@ -35,6 +35,7 @@ const ADMIN_TELEGRAM_IDS = ["8820731972"];
 
 const MAX_FREE_TOPICS = 2;
 const RAZORPAY_LINK = "https://rzp.io/rzp/CHVO76LB";
+const RZP_SECRET_PARAM = "rzp_verified=ICAI_PRO_9942_UNLOCK";
 
 const ICAI_SYLLABUS: Record<string, Record<string, string[]>> = {
   "CA Foundation": {
@@ -198,6 +199,7 @@ export default function Home() {
   const [notesError, setNotesError] = useState("");
 
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [justUnlockedBanner, setJustUnlockedBanner] = useState(false);
   const [clientIp, setClientIp] = useState("unknown");
   const [deviceId, setDeviceId] = useState("unknown_dev");
 
@@ -229,6 +231,56 @@ export default function Home() {
   const [showAllAnswersKey, setShowAllAnswersKey] = useState(false);
   const [revealedAnswers, setRevealedAnswers] = useState<Record<number, boolean>>({});
   const [error, setError] = useState("");
+
+  // Helper to activate Pro & Notes permanently across localStorage + Firestore
+  const activateProForUser = async (targetUser: UserProfile): Promise<UserProfile> => {
+    const proUser: UserProfile = {
+      ...targetUser,
+      isPro: true,
+      hasNotesAccess: true,
+    };
+    localStorage.setItem("icaiforge_session_user", JSON.stringify(proUser));
+    localStorage.removeItem("icaiforge_pending_pro");
+    setUser(proUser);
+    setActiveSection("NOTES");
+    setJustUnlockedBanner(true);
+
+    try {
+      const writes = [
+        setDoc(
+          doc(db, "users", proUser.email),
+          {
+            isPro: true,
+            hasNotesAccess: true,
+            phone: proUser.phone || "",
+            upgradedAt: Date.now(),
+          },
+          { merge: true }
+        ),
+      ];
+      if (proUser.phone) {
+        writes.push(
+          setDoc(
+            doc(db, "claimed_phones", proUser.phone),
+            { isPro: true, hasNotesAccess: true, email: proUser.email, updatedAt: Date.now() },
+            { merge: true }
+          )
+        );
+      }
+      if (proUser.telegramId) {
+        writes.push(
+          setDoc(
+            doc(db, "claimed_telegram", proUser.telegramId),
+            { isPro: true, hasNotesAccess: true, email: proUser.email, updatedAt: Date.now() },
+            { merge: true }
+          )
+        );
+      }
+      await Promise.all(writes);
+    } catch {}
+
+    return proUser;
+  };
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -266,38 +318,49 @@ export default function Home() {
       }
     }
 
-    const sessionUser = sessionStorage.getItem("icaiforge_session_user");
-    if (sessionUser) {
-      const parsedUser: UserProfile = JSON.parse(sessionUser);
+    // 1. Check Razorpay Verified Redirect Flag First
+    let hasVerifiedRedirect = false;
+    if (typeof window !== "undefined" && window.location.search.includes(RZP_SECRET_PARAM)) {
+      hasVerifiedRedirect = true;
+      localStorage.setItem("icaiforge_pending_pro", "true");
+      window.history.replaceState({}, "", "/");
+    }
+
+    const isPendingPro =
+      typeof window !== "undefined" &&
+      (hasVerifiedRedirect || localStorage.getItem("icaiforge_pending_pro") === "true");
+
+    // 2. Restore User Session from localStorage (survives Razorpay redirects without re-login)
+    const savedSession =
+      typeof window !== "undefined"
+        ? localStorage.getItem("icaiforge_session_user") || sessionStorage.getItem("icaiforge_session_user")
+        : null;
+
+    if (savedSession) {
+      const parsedUser: UserProfile = JSON.parse(savedSession);
       const isOwner =
         ADMIN_EMAILS.includes((parsedUser.email || "").toLowerCase().trim()) ||
         ADMIN_TELEGRAM_IDS.includes(String(parsedUser.telegramId || "").trim());
-      const upgraded = isOwner
+
+      const baseRestored: UserProfile = isOwner
         ? { ...parsedUser, isAdmin: true, isPro: true, hasNotesAccess: true }
         : parsedUser;
-      setUser(upgraded);
-      loadSavedPapers(upgraded.email);
-    }
 
-    if (typeof window !== "undefined" && window.location.search.includes("payment=success")) {
-      const currentSession = sessionStorage.getItem("icaiforge_session_user");
-      if (currentSession) {
-        const parsedUser = JSON.parse(currentSession);
-        const proUser = { ...parsedUser, isPro: true, hasNotesAccess: true };
-        sessionStorage.setItem("icaiforge_session_user", JSON.stringify(proUser));
-        setUser(proUser);
-        setDoc(
-          doc(db, "users", parsedUser.email),
-          { isPro: true, hasNotesAccess: true, phone: parsedUser.phone },
-          { merge: true }
-        ).catch(() => {});
+      localStorage.setItem("icaiforge_session_user", JSON.stringify(baseRestored));
+
+      if (isPendingPro) {
+        activateProForUser(baseRestored);
+      } else {
+        setUser(baseRestored);
       }
-      window.history.replaceState({}, "", "/");
+      loadSavedPapers(baseRestored.email);
     }
   }, []);
 
   const loadSavedPapers = async (email: string) => {
-    const libraryStr = sessionStorage.getItem("icaiforge_session_library");
+    const libraryStr =
+      localStorage.getItem("icaiforge_session_library") ||
+      sessionStorage.getItem("icaiforge_session_library");
     if (libraryStr) {
       const parsed: SavedBankItem[] = JSON.parse(libraryStr);
       setSavedLibrary(parsed);
@@ -309,7 +372,7 @@ export default function Home() {
         const dbPapers: SavedBankItem[] = userSnap.data().savedPapers;
         if (dbPapers.length > 0) {
           setSavedLibrary(dbPapers);
-          sessionStorage.setItem("icaiforge_session_library", JSON.stringify(dbPapers));
+          localStorage.setItem("icaiforge_session_library", JSON.stringify(dbPapers));
           setActiveBank(dbPapers[0]);
         }
       }
@@ -352,6 +415,7 @@ export default function Home() {
 
     if (isAdmin) {
       localStorage.removeItem("icaiforge_device_downloads");
+      localStorage.removeItem("icaiforge_pending_pro");
       const ownerUser: UserProfile = {
         name: baseUser.name,
         email,
@@ -362,16 +426,19 @@ export default function Home() {
         hasNotesAccess: true,
         isAdmin: true,
       };
-      sessionStorage.setItem("icaiforge_session_user", JSON.stringify(ownerUser));
+      localStorage.setItem("icaiforge_session_user", JSON.stringify(ownerUser));
       setUser(ownerUser);
       loadSavedPapers(email);
       return;
     }
 
+    // Check if user returned from Razorpay before logging in
+    const hasPendingPro = localStorage.getItem("icaiforge_pending_pro") === "true";
+
     // 4-WAY ANTI-BYPASS CHECK FOR STUDENTS (Device + Telegram ID + Phone + Email)
     let downloadedIds: string[] = JSON.parse(localStorage.getItem("icaiforge_device_downloads") || "[]");
-    let isProUser = false;
-    let notesUnlocked = false;
+    let isProUser = hasPendingPro;
+    let notesUnlocked = hasPendingPro;
 
     try {
       const checks = [
@@ -441,8 +508,12 @@ export default function Home() {
       isAdmin: false,
     };
 
-    sessionStorage.setItem("icaiforge_session_user", JSON.stringify(newUser));
-    setUser(newUser);
+    if (hasPendingPro) {
+      await activateProForUser(newUser);
+    } else {
+      localStorage.setItem("icaiforge_session_user", JSON.stringify(newUser));
+      setUser(newUser);
+    }
     loadSavedPapers(email);
   };
 
@@ -516,11 +587,21 @@ export default function Home() {
   };
 
   const handleLogout = () => {
+    localStorage.removeItem("icaiforge_session_user");
+    localStorage.removeItem("icaiforge_session_library");
     sessionStorage.removeItem("icaiforge_session_user");
     sessionStorage.removeItem("icaiforge_session_library");
     setUser(null);
     setSavedLibrary([]);
     setActiveBank(null);
+    setJustUnlockedBanner(false);
+  };
+
+  const openRazorpayCheckout = () => {
+    if (user) {
+      localStorage.setItem("icaiforge_session_user", JSON.stringify(user));
+    }
+    window.location.href = RAZORPAY_LINK;
   };
 
   const freeDownloadsRemaining = user
@@ -620,7 +701,7 @@ export default function Home() {
         setPreviewTab("QUESTIONS");
         setShowAllAnswersKey(false);
         setRevealedAnswers({});
-        sessionStorage.setItem("icaiforge_session_library", JSON.stringify(updatedLibrary));
+        localStorage.setItem("icaiforge_session_library", JSON.stringify(updatedLibrary));
 
         setDoc(
           doc(db, "users", user.email),
@@ -697,12 +778,12 @@ export default function Home() {
       const updatedIds = [...user.downloadedTopicIds, bankItem.id];
       const updatedUser = { ...user, downloadedTopicIds: updatedIds };
       setUser(updatedUser);
-      sessionStorage.setItem("icaiforge_session_user", JSON.stringify(updatedUser));
+      localStorage.setItem("icaiforge_session_user", JSON.stringify(updatedUser));
       localStorage.setItem("icaiforge_device_downloads", JSON.stringify(updatedIds));
 
       const updatedLib = savedLibrary.map((it) => (it.id === bankItem.id ? { ...it, downloaded: true } : it));
       setSavedLibrary(updatedLib);
-      sessionStorage.setItem("icaiforge_session_library", JSON.stringify(updatedLib));
+      localStorage.setItem("icaiforge_session_library", JSON.stringify(updatedLib));
 
       try {
         const newCount = updatedIds.length;
@@ -989,7 +1070,7 @@ export default function Home() {
   const deleteHistoryItem = (id: string) => {
     const filtered = savedLibrary.filter((item) => item.id !== id);
     setSavedLibrary(filtered);
-    sessionStorage.setItem("icaiforge_session_library", JSON.stringify(filtered));
+    localStorage.setItem("icaiforge_session_library", JSON.stringify(filtered));
     if (user) {
       setDoc(doc(db, "users", user.email), { savedPapers: filtered }, { merge: true }).catch(() => {});
     }
@@ -1082,6 +1163,31 @@ export default function Home() {
           </div>
         )}
       </nav>
+
+      {/* PAYMENT SUCCESS CELEBRATION BANNER */}
+      {user && justUnlockedBanner && (
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-4">
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-500/20 via-amber-500/15 to-emerald-500/20 border border-emerald-400/40 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Crown className="w-6 h-6 text-amber-400 shrink-0" />
+              <div>
+                <p className="text-sm font-extrabold text-white">
+                  Payment Successful! Lifetime Pro & All {CA_INTER_NOTES.length} Notes PDFs Unlocked
+                </p>
+                <p className="text-xs text-emerald-300">
+                  Aap abhi saare CA Inter PDFs download kar sakte hain aur unlimited AI Question Papers bana sakte hain.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => setJustUnlockedBanner(false)}
+              className="p-1 text-gray-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* MAIN CONTENT */}
       <main className="max-w-4xl mx-auto px-4 sm:px-6 pt-8 pb-24">
@@ -2008,14 +2114,13 @@ export default function Home() {
               <AdsterraBanner />
 
               <div className="mb-3">
-                <a
-                  href={RAZORPAY_LINK}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs font-semibold text-amber-400 hover:text-amber-300 underline"
+                <button
+                  type="button"
+                  onClick={openRazorpayCheckout}
+                  className="text-xs font-semibold text-amber-400 hover:text-amber-300 underline cursor-pointer"
                 >
                   Skip Ads & Unlock All {CA_INTER_NOTES.length} Notes PDFs + AI Papers — ₹29 →
-                </a>
+                </button>
               </div>
 
               {adGateState.secondsLeft > 0 ? (
@@ -2073,14 +2178,13 @@ export default function Home() {
                 <p className="flex items-center gap-2 text-emerald-400">✓ Zero Ads & Zero 15-Second Wait Timer</p>
               </div>
 
-              <a
-                href={RAZORPAY_LINK}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-center gap-2 w-full py-3.5 rounded-xl font-bold bg-gradient-to-r from-amber-500 to-orange-500 text-black hover:opacity-95 transition mb-3"
+              <button
+                type="button"
+                onClick={openRazorpayCheckout}
+                className="flex items-center justify-center gap-2 w-full py-3.5 rounded-xl font-bold bg-gradient-to-r from-amber-500 to-orange-500 text-black hover:opacity-95 transition mb-3 cursor-pointer"
               >
                 <CreditCard className="w-4 h-4" /> Pay ₹29 Once via Razorpay (UPI / Card)
-              </a>
+              </button>
 
               <button
                 onClick={() => setShowUpgradeModal(false)}
