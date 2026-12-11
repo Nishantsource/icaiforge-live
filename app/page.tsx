@@ -119,6 +119,12 @@ function getOrCreateDeviceId(): string {
   return devId;
 }
 
+function isInsideTelegramWebView(): boolean {
+  if (typeof window === "undefined") return false;
+  const tg = (window as any)?.Telegram?.WebApp;
+  return Boolean(tg?.initData && tg.initData.length > 0) || /Telegram/i.test(navigator.userAgent);
+}
+
 function renderHighlightedKeywords(text: string) {
   const parts = String(text || "").split(/(\[\[.*?\]\])/g);
   return parts.map((part, i) => {
@@ -200,6 +206,7 @@ export default function Home() {
 
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [justUnlockedBanner, setJustUnlockedBanner] = useState(false);
+  const [tgBrowserNotice, setTgBrowserNotice] = useState("");
   const [clientIp, setClientIp] = useState("unknown");
   const [deviceId, setDeviceId] = useState("unknown_dev");
 
@@ -604,6 +611,16 @@ export default function Home() {
     window.location.href = RAZORPAY_LINK;
   };
 
+  const openCurrentAppInChrome = () => {
+    if (typeof window === "undefined") return;
+    const tg = (window as any)?.Telegram?.WebApp;
+    if (tg?.openLink) {
+      tg.openLink(window.location.href, { try_instant_view: false });
+    } else {
+      window.open(window.location.href, "_blank");
+    }
+  };
+
   const freeDownloadsRemaining = user
     ? user.isPro || user.isAdmin
       ? 999
@@ -738,6 +755,22 @@ export default function Home() {
     setNotesError("");
 
     try {
+      // If inside Telegram Mini App, open the GET/signed PDF URL in external Chrome/PDF viewer
+      // because Telegram's internal WebView blocks blob:// downloads.
+      if (isInsideTelegramWebView()) {
+        const tg = (window as any)?.Telegram?.WebApp;
+        const directNoteUrl = `${window.location.origin}/api/notes/${note.slug}?email=${encodeURIComponent(
+          user.email
+        )}&download=1`;
+        if (tg?.openLink) {
+          tg.openLink(directNoteUrl, { try_instant_view: false });
+          setTgBrowserNotice(
+            `PDF "${note.chapterTitle}" ko aapke phone ke browser/PDF viewer mein khol diya gaya hai. Agar direct na khule toh neeche "Open in Chrome" dabayein.`
+          );
+          return;
+        }
+      }
+
       const res = await fetch(`/api/notes/${note.slug}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1064,7 +1097,24 @@ export default function Home() {
       docPdf.text(`Page ${p} of ${totalPages}`, pageWidth - margin, pageHeight - 13, { align: "right" });
     }
 
-    docPdf.save(`${bankItem.topic.replace(/\s+/g, "_")}_ICAI_${bankItem.mode}_${type}.pdf`);
+    const fileName = `${bankItem.topic.replace(/\s+/g, "_")}_ICAI_${bankItem.mode}_${type}.pdf`;
+
+    if (isInsideTelegramWebView()) {
+      // Telegram WebView blocks standard blob downloads; open generated PDF in viewer or offer Chrome button
+      const pdfDataUri = docPdf.output("datauristring");
+      const newWin = window.open();
+      if (newWin) {
+        newWin.document.write(
+          `<iframe width="100%" height="100%" style="border:none;" src="${pdfDataUri}"></iframe>`
+        );
+      }
+      setTgBrowserNotice(
+        `Telegram in-app browser mein direct file save block hoti hai — PDF download karne ke liye upar "Open in Chrome" dabayein (aapka login aur paper pehle se saved hai).`
+      );
+      return;
+    }
+
+    docPdf.save(fileName);
   };
 
   const deleteHistoryItem = (id: string) => {
@@ -1136,6 +1186,15 @@ export default function Home() {
 
         {user ? (
           <div className="flex items-center gap-2">
+            {isTelegramEnv && (
+              <button
+                onClick={openCurrentAppInChrome}
+                className="px-3 py-1.5 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-300 hover:bg-sky-500/30 text-xs font-bold cursor-pointer transition"
+              >
+                Open in Chrome ↗
+              </button>
+            )}
+
             <button
               onClick={() => setIsDrawerOpen(true)}
               className="px-3 py-1.5 rounded-full bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600/30 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
@@ -1163,6 +1222,29 @@ export default function Home() {
           </div>
         )}
       </nav>
+
+      {/* TELEGRAM PDF HELPER BANNER */}
+      {tgBrowserNotice && (
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-4">
+          <div className="p-4 rounded-2xl bg-sky-500/15 border border-sky-400/40 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs sm:text-sm text-sky-200 flex-1">{tgBrowserNotice}</p>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={openCurrentAppInChrome}
+                className="px-3.5 py-2 rounded-xl bg-sky-500 text-black font-bold text-xs cursor-pointer hover:opacity-95"
+              >
+                Open in Chrome ↗
+              </button>
+              <button
+                onClick={() => setTgBrowserNotice("")}
+                className="p-1 text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* PAYMENT SUCCESS CELEBRATION BANNER */}
       {user && justUnlockedBanner && (
