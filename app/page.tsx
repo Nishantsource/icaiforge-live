@@ -94,7 +94,6 @@ interface UserProfile {
   isAdmin?: boolean;
 }
 
-// Persistent Hardware + Browser Fingerprint ID so switching email/phone/browser tab cannot reset free quota
 function getOrCreateDeviceId(): string {
   if (typeof window === "undefined") return "server_device";
   let devId = localStorage.getItem("icaiforge_hardware_id");
@@ -270,7 +269,6 @@ export default function Home() {
     const sessionUser = sessionStorage.getItem("icaiforge_session_user");
     if (sessionUser) {
       const parsedUser: UserProfile = JSON.parse(sessionUser);
-      // Re-verify owner whitelist on reload
       const isOwner =
         ADMIN_EMAILS.includes((parsedUser.email || "").toLowerCase().trim()) ||
         ADMIN_TELEGRAM_IDS.includes(String(parsedUser.telegramId || "").trim());
@@ -348,12 +346,10 @@ export default function Home() {
     const cleanTgId = String(baseUser.telegramId || "").trim();
     const hwId = getOrCreateDeviceId();
 
-    // STRICT OWNER CHECK (Telegram ID 8820731972 OR nishantkumar35830@gmail.com)
     const isAdmin =
       ADMIN_EMAILS.includes(email) ||
       (cleanTgId !== "" && ADMIN_TELEGRAM_IDS.includes(cleanTgId));
 
-    // If Owner, clear any old local test locks and grant full Lifetime Pro
     if (isAdmin) {
       localStorage.removeItem("icaiforge_device_downloads");
       const ownerUser: UserProfile = {
@@ -408,7 +404,6 @@ export default function Home() {
       const deviceCount = deviceSnap.exists() ? deviceSnap.data().downloadCount || 0 : 0;
       const tgCount = tgSnap && tgSnap.exists() ? tgSnap.data().downloadCount || 0 : 0;
 
-      // Take the highest usage count across ALL identifiers so switching number/email/app cannot reset free credits
       const maxUsed = Math.max(downloadedIds.length, phoneCount, userCount, deviceCount, tgCount);
 
       if (maxUsed > downloadedIds.length) {
@@ -709,7 +704,6 @@ export default function Home() {
       setSavedLibrary(updatedLib);
       sessionStorage.setItem("icaiforge_session_library", JSON.stringify(updatedLib));
 
-      // Sync usage across Phone, Email, Device ID, and Telegram ID simultaneously
       try {
         const newCount = updatedIds.length;
         const hwId = deviceId || getOrCreateDeviceId();
@@ -1092,19 +1086,48 @@ export default function Home() {
       {/* MAIN CONTENT */}
       <main className="max-w-4xl mx-auto px-4 sm:px-6 pt-8 pb-24">
         <div className="text-center mb-8">
-          <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20 mb-3">
-            <Sparkles className="w-3.5 h-3.5" /> Strictly Topic-Wise AI Papers + All 6 Papers CA Inter Notes
-          </span>
+          <div className="inline-flex flex-wrap items-center justify-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold bg-gradient-to-r from-blue-500/15 via-emerald-500/15 to-amber-500/15 text-blue-300 border border-blue-400/25 mb-4 shadow-sm">
+            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+            <span>ICAI New Scheme 2026–27</span>
+            <span className="text-white/25">•</span>
+            <span className="text-emerald-300">Chapter-Locked AI Papers & All 6 Papers Notes</span>
+          </div>
+
           <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-tight mb-3">
-            Crack CA Exams with{" "}
-            <span className="bg-gradient-to-r from-blue-400 to-emerald-400 bg-clip-text text-transparent">
+            Score 60+ in CA Exams with{" "}
+            <span className="bg-gradient-to-r from-blue-400 via-emerald-400 to-amber-300 bg-clip-text text-transparent">
               ICAI-Standard Practice
             </span>
           </h1>
-          <p className="text-gray-400 text-sm sm:text-base max-w-2xl mx-auto">
-            Practice 100% chapter-locked ICAI questions or download complete chapter-wise{" "}
-            <b>CA Intermediate Revision Notes</b> across all 6 papers.
+
+          <p className="text-gray-400 text-sm sm:text-base max-w-2xl mx-auto mb-5">
+            Generate chapter-locked ICAI question papers with highlighted examiner keywords, or download crisp revision notes for all 6 CA Inter papers.
           </p>
+
+          {/* 3-PILLAR VALUE STRIP */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl mx-auto text-left">
+            <div className="px-3.5 py-2.5 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div>
+                <p className="text-xs font-bold text-white">Chapter-Locked Mode</p>
+                <p className="text-[11px] text-gray-400">No out-of-syllabus mix</p>
+              </div>
+            </div>
+            <div className="px-3.5 py-2.5 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center gap-2.5">
+              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+              <div>
+                <p className="text-xs font-bold text-white">Examiner Keywords</p>
+                <p className="text-[11px] text-gray-400">SA, Section & AS highlighted</p>
+              </div>
+            </div>
+            <div className="px-3.5 py-2.5 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center gap-2.5">
+              <FileCheck2 className="w-4 h-4 text-blue-400 shrink-0" />
+              <div>
+                <p className="text-xs font-bold text-white">All 6 Papers Vault</p>
+                <p className="text-[11px] text-gray-400">Instant A4 exam-ready PDFs</p>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* LOGIN GATE (TELEGRAM SEAMLESS LOGIN OR BROWSER GOOGLE LOGIN) */}
@@ -1234,30 +1257,35 @@ export default function Home() {
         ) : activeSection === "NOTES" ? (
           /* SECTION 2: CA INTERMEDIATE NOTES (ALL 6 PAPERS • ₹29 WHOLE-TIME ACCESS) */
           <div className="bg-zinc-900/75 backdrop-blur-xl border border-amber-500/25 rounded-3xl p-6 sm:p-8 shadow-2xl">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-gradient-to-r from-amber-500/10 via-zinc-900 to-emerald-500/10 border border-amber-500/25 mb-6">
               <div>
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 mb-2">
-                  ALL 6 PAPERS • {CA_INTER_NOTES.length} CHAPTER PDFs READY
-                </span>
-                <h2 className="text-2xl sm:text-3xl font-extrabold">
-                  CA Intermediate Revision Notes
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30 mb-2">
+                  <Crown className="w-3 h-3" /> COMPLETE 6-PAPER REVISION VAULT • {CA_INTER_NOTES.length} PDFs
+                </div>
+                <h2 className="text-xl sm:text-2xl font-extrabold text-white">
+                  CA Intermediate Chapter-Wise Revision Notes
                 </h2>
-                <p className="text-xs sm:text-sm text-gray-400 mt-1">
-                  Complete chapter-wise revision PDFs for all 6 CA Inter papers. Preview sample highlights free or unlock every PDF forever.
+                <p className="text-xs sm:text-sm text-gray-300 mt-1">
+                  Last-day exam revision notes with highlighted Sections, Standards & key ICAI terms.
                 </p>
               </div>
 
               {user.hasNotesAccess || user.isPro || user.isAdmin ? (
-                <div className="px-4 py-2.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center gap-2 shrink-0">
-                  <Crown className="w-4 h-4 text-amber-400" /> Whole-Time Access Unlocked
+                <div className="px-4 py-2.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs font-bold flex items-center gap-2 shrink-0">
+                  <Crown className="w-4 h-4 text-amber-400" /> Lifetime Vault Unlocked
                 </div>
               ) : (
-                <button
-                  onClick={() => setShowUpgradeModal(true)}
-                  className="px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-black font-extrabold text-xs sm:text-sm cursor-pointer hover:opacity-95 shadow-lg shrink-0"
-                >
-                  Unlock All {CA_INTER_NOTES.length} PDFs — ₹29
-                </button>
+                <div className="flex flex-col items-stretch sm:items-end shrink-0">
+                  <button
+                    onClick={() => setShowUpgradeModal(true)}
+                    className="px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-black font-extrabold text-xs sm:text-sm cursor-pointer hover:opacity-95 shadow-lg shadow-amber-500/20"
+                  >
+                    Unlock All {CA_INTER_NOTES.length} PDFs — ₹29
+                  </button>
+                  <span className="text-[10px] text-gray-400 mt-1 text-center">
+                    One-time payment • Lifetime validity
+                  </span>
+                </div>
               )}
             </div>
 
@@ -1438,7 +1466,7 @@ export default function Home() {
                 <div className="sm:col-span-2 relative" ref={topicBoxRef}>
                   <div className="flex items-center justify-between mb-2">
                     <label className="text-sm font-medium text-gray-300">
-4. Chapter / Topic Scope
+                      4. Chapter / Topic Scope
                     </label>
                     <span className={`text-[11px] font-bold px-2 py-0.5 rounded ${
                       scopeMode === "TOPIC_ONLY"
