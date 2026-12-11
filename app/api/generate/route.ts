@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenerativeAI } from "@google/generative-ai";
-
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || "AQ.Ab8RN6JFkyVYJBTyjYLzcvFX4af2zkviRCMhM1XVU8QZgtcExQ");
 
 export async function POST(req: NextRequest) {
   try {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json(
+        { success: false, error: "GEMINI_API_KEY is missing in Vercel Environment Variables." },
+        { status: 500 }
+      );
+    }
+
     const body = await req.json();
     const {
       level,
@@ -78,7 +83,7 @@ FORMATTING & OUTPUT RULES:
    - "provisionOrFormula": Exact Section number, SA number, AS/Ind AS reference, or mathematical formula.
    - "workingNotes": Clear step-by-step calculations, journal entries, or legal analysis. Highlight key ICAI examiner keywords inside double brackets like [[True and Fair View]] or [[Section 143(3)]].
    - "finalAnswer": Crisp concluding figure or legal verdict.
-4. Return ONLY valid raw JSON (no markdown fences, no \`\`\`json wrapper) matching this exact schema:
+4. Return ONLY valid raw JSON (no markdown fences) matching this exact schema:
 {
   "examMeta": {
     "totalMarks": ${marksNum},
@@ -107,27 +112,39 @@ FORMATTING & OUTPUT RULES:
 
     const modelsToTry = ["gemini-2.5-flash", "gemini-2.0-flash"];
     let rawText = "";
-    let lastError: any = null;
+    let lastError = "AI model did not respond.";
 
     for (const modelName of modelsToTry) {
       try {
-        const model = genAI.getGenerativeModel({
-          model: modelName,
-          generationConfig: {
-            temperature: 0.4,
-            responseMimeType: "application/json",
-          },
-        });
-        const result = await model.generateContent(prompt);
-        rawText = result.response.text();
-        if (rawText) break;
-      } catch (err) {
-        lastError = err;
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: {
+                temperature: 0.4,
+                responseMimeType: "application/json",
+              },
+            }),
+          }
+        );
+
+        const data = await res.json();
+        if (res.ok && data?.candidates?.[0]?.content?.parts?.[0]?.text) {
+          rawText = data.candidates[0].content.parts[0].text;
+          break;
+        } else {
+          lastError = data?.error?.message || `HTTP ${res.status}`;
+        }
+      } catch (err: any) {
+        lastError = err?.message || "Network error";
       }
     }
 
     if (!rawText) {
-      throw lastError || new Error("AI model did not return a response.");
+      throw new Error(lastError);
     }
 
     const cleanedJson = rawText
@@ -146,7 +163,7 @@ FORMATTING & OUTPUT RULES:
     return NextResponse.json(
       {
         success: false,
-        error: err?.message || "Failed to generate ICAI question paper. Please try again.",
+        error: err?.message || "Failed to generate ICAI question paper.",
       },
       { status: 500 }
     );
