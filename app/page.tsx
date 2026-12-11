@@ -239,7 +239,6 @@ export default function Home() {
   const [revealedAnswers, setRevealedAnswers] = useState<Record<number, boolean>>({});
   const [error, setError] = useState("");
 
-  // Helper to activate Pro & Notes permanently across localStorage + Firestore
   const activateProForUser = async (targetUser: UserProfile): Promise<UserProfile> => {
     const proUser: UserProfile = {
       ...targetUser,
@@ -308,7 +307,6 @@ export default function Home() {
       .then((data) => setClientIp(data.ip.replace(/\./g, "_")))
       .catch(() => setClientIp("unknown_ip"));
 
-    // Detect Telegram WebApp environment
     const tg = (window as any)?.Telegram?.WebApp;
     if (tg && tg.initData && tg.initData.length > 0) {
       tg.ready();
@@ -325,7 +323,6 @@ export default function Home() {
       }
     }
 
-    // 1. Check Razorpay Verified Redirect Flag First
     let hasVerifiedRedirect = false;
     if (typeof window !== "undefined" && window.location.search.includes(RZP_SECRET_PARAM)) {
       hasVerifiedRedirect = true;
@@ -337,7 +334,6 @@ export default function Home() {
       typeof window !== "undefined" &&
       (hasVerifiedRedirect || localStorage.getItem("icaiforge_pending_pro") === "true");
 
-    // 2. Restore User Session from localStorage (survives Razorpay redirects without re-login)
     const savedSession =
       typeof window !== "undefined"
         ? localStorage.getItem("icaiforge_session_user") || sessionStorage.getItem("icaiforge_session_user")
@@ -439,10 +435,8 @@ export default function Home() {
       return;
     }
 
-    // Check if user returned from Razorpay before logging in
     const hasPendingPro = localStorage.getItem("icaiforge_pending_pro") === "true";
 
-    // 4-WAY ANTI-BYPASS CHECK FOR STUDENTS (Device + Telegram ID + Phone + Email)
     let downloadedIds: string[] = JSON.parse(localStorage.getItem("icaiforge_device_downloads") || "[]");
     let isProUser = hasPendingPro;
     let notesUnlocked = hasPendingPro;
@@ -650,12 +644,12 @@ export default function Home() {
         ? [
             `Scanning Last 7 Years ICAI Exam, RTP & MTP Papers for ${displayTopic}...`,
             `Building ${targetMarks}-Mark ICAI Blueprint & Case Studies...`,
-            "Compiling ICAI Suggested Answers with Highlighted Keywords...",
+            "Finalizing Question Paper (Solutions load automatically next)...",
           ]
         : [
             `Creating Fresh Unseen ICAI Case Studies for ${displayTopic}...`,
             `Calibrating ${targetMarks}-Mark Weightage & Examiner Adjustments...`,
-            "Compiling Step-by-Step Solutions & Working Notes...",
+            "Finalizing Question Paper (Solutions load automatically next)...",
           ];
 
     let i = 0;
@@ -663,35 +657,28 @@ export default function Home() {
     const interval = setInterval(() => {
       i = (i + 1) % steps.length;
       setStepText(steps[i]);
-    }, 3500);
+    }, 2800);
 
     try {
-      let json: any = null;
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        const res = await fetch("/api/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            level,
-            subject,
-            topic: scopeMode === "MIXED_EXAM" ? "ALL_TOPICS" : topic,
-            scopeMode,
-            targetMarks,
-            mode,
-            email: user.email,
-          }),
-        });
-        json = await res.json();
-        if (json.success) break;
-        if (attempt === 1) {
-          setStepText("Switching to backup ICAI AI node for instant response...");
-          await new Promise((r) => setTimeout(r, 1500));
-        }
-      }
+      const res = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          level,
+          subject,
+          topic: scopeMode === "MIXED_EXAM" ? "ALL_TOPICS" : topic,
+          scopeMode,
+          targetMarks,
+          mode,
+          email: user.email,
+          stage: "QUESTIONS_ONLY",
+        }),
+      });
+      const json = await res.json();
 
       clearInterval(interval);
 
-      if (!json?.success) {
+      if (!json?.success || !Array.isArray(json.data?.questions)) {
         setError(json?.error || "High server load right now. Please click Generate once more.");
       } else {
         const newItem: SavedBankItem = {
@@ -709,7 +696,10 @@ export default function Home() {
           scopeMode,
           targetMarks,
           downloaded: false,
-          data: json.data,
+          data: {
+            ...json.data,
+            solutions: Array.isArray(json.data.solutions) ? json.data.solutions : [],
+          },
         };
 
         const updatedLibrary = [newItem, ...savedLibrary].slice(0, 20);
@@ -725,6 +715,43 @@ export default function Home() {
           { savedPapers: updatedLibrary },
           { merge: true }
         ).catch(() => {});
+
+        // Fetch full ICAI solutions & working notes silently in background
+        fetch("/api/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            level,
+            subject,
+            topic: scopeMode === "MIXED_EXAM" ? "ALL_TOPICS" : topic,
+            scopeMode,
+            targetMarks,
+            mode,
+            email: user.email,
+            stage: "SOLUTIONS_ONLY",
+            existingQuestions: json.data.questions,
+          }),
+        })
+          .then((r) => r.json())
+          .then((solJson) => {
+            if (solJson?.success && Array.isArray(solJson.data?.solutions)) {
+              const completedItem: SavedBankItem = {
+                ...newItem,
+                data: {
+                  ...newItem.data,
+                  solutions: solJson.data.solutions,
+                },
+              };
+              setActiveBank((prev) => (prev?.id === newItem.id ? completedItem : prev));
+              setSavedLibrary((prevLib) => {
+                const nextLib = prevLib.map((it) => (it.id === newItem.id ? completedItem : it));
+                localStorage.setItem("icaiforge_session_library", JSON.stringify(nextLib));
+                setDoc(doc(db, "users", user.email), { savedPapers: nextLib }, { merge: true }).catch(() => {});
+                return nextLib;
+              });
+            }
+          })
+          .catch(() => {});
       }
     } catch {
       clearInterval(interval);
@@ -755,8 +782,6 @@ export default function Home() {
     setNotesError("");
 
     try {
-      // If inside Telegram Mini App, open the GET/signed PDF URL in external Chrome/PDF viewer
-      // because Telegram's internal WebView blocks blob:// downloads.
       if (isInsideTelegramWebView()) {
         const tg = (window as any)?.Telegram?.WebApp;
         const directNoteUrl = `${window.location.origin}/api/notes/${note.slug}?email=${encodeURIComponent(
@@ -871,6 +896,14 @@ export default function Home() {
   };
 
   const generateAndSavePDF = (bankItem: SavedBankItem, type: "Questions" | "Solutions") => {
+    const solutionsList = Array.isArray(bankItem.data?.solutions) ? bankItem.data.solutions : [];
+    const questionsList = Array.isArray(bankItem.data?.questions) ? bankItem.data.questions : [];
+
+    if (type === "Solutions" && solutionsList.length === 0) {
+      setError("ICAI Suggested Answers are still compiling in background—please wait 3–4 seconds and click again.");
+      return;
+    }
+
     const docPdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     const pageWidth = 210;
     const pageHeight = 297;
@@ -954,7 +987,7 @@ export default function Home() {
       return currY;
     };
 
-    const totalMarks = bankItem.data.questions.reduce((sum: number, q: any) => {
+    const totalMarks = questionsList.reduce((sum: number, q: any) => {
       const num = parseInt(String(q.marks).replace(/\D/g, ""), 10);
       return sum + (isNaN(num) ? 5 : num);
     }, 0);
@@ -1014,7 +1047,7 @@ export default function Home() {
     y += 4;
 
     if (type === "Questions") {
-      bankItem.data.questions.forEach((q: any) => {
+      questionsList.forEach((q: any) => {
         if (y + 18 > bottomLimit) y = addContinuedPage();
         docPdf.setFillColor(238, 238, 238);
         docPdf.rect(margin, y - 4, pageWidth - margin * 2, 6.5, "F");
@@ -1040,7 +1073,7 @@ export default function Home() {
         }
       });
     } else {
-      bankItem.data.solutions.forEach((s: any) => {
+      solutionsList.forEach((s: any) => {
         if (y + 18 > bottomLimit) y = addContinuedPage();
         docPdf.setFillColor(238, 238, 238);
         docPdf.rect(margin, y - 4, pageWidth - margin * 2, 6.5, "F");
@@ -1100,7 +1133,6 @@ export default function Home() {
     const fileName = `${bankItem.topic.replace(/\s+/g, "_")}_ICAI_${bankItem.mode}_${type}.pdf`;
 
     if (isInsideTelegramWebView()) {
-      // Telegram WebView blocks standard blob downloads; open generated PDF in viewer or offer Chrome button
       const pdfDataUri = docPdf.output("datauristring");
       const newWin = window.open();
       if (newWin) {
@@ -1109,7 +1141,7 @@ export default function Home() {
         );
       }
       setTgBrowserNotice(
-        `Telegram in-app browser mein direct file save block hoti hai — PDF download karne ke liye upar "Open in Chrome" dabayein (aapka login aur paper pehle se saved hai).`
+        `Telegram in-app browser mein direct file save block hoti hai — PDF download karne ke liye "Open in Chrome" dabayein.`
       );
       return;
     }
@@ -1139,6 +1171,9 @@ export default function Home() {
     selectedNotesPaper === "ALL"
       ? CA_INTER_NOTES
       : CA_INTER_NOTES.filter((n) => n.paperKey === selectedNotesPaper);
+
+  const activeQuestions = Array.isArray(activeBank?.data?.questions) ? activeBank.data.questions : [];
+  const activeSolutions = Array.isArray(activeBank?.data?.solutions) ? activeBank.data.solutions : [];
 
   return (
     <div className="min-h-screen bg-[#09090B] text-white selection:bg-blue-500 selection:text-white overflow-x-hidden relative">
@@ -1292,7 +1327,6 @@ export default function Home() {
             Generate chapter-locked ICAI question papers with highlighted examiner keywords, or download crisp revision notes for all 6 CA Inter papers.
           </p>
 
-          {/* 3-PILLAR VALUE STRIP */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 max-w-2xl mx-auto text-left">
             <div className="px-3.5 py-2.5 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center gap-2.5">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -1318,7 +1352,6 @@ export default function Home() {
           </div>
         </div>
 
-        {/* LOGIN GATE (TELEGRAM SEAMLESS LOGIN OR BROWSER GOOGLE LOGIN) */}
         {!user ? (
           <div className="max-w-md mx-auto bg-zinc-900/85 backdrop-blur-xl border border-white/10 rounded-3xl p-7 shadow-2xl">
             <div className="text-center mb-6">
@@ -1443,7 +1476,6 @@ export default function Home() {
             )}
           </div>
         ) : activeSection === "NOTES" ? (
-          /* SECTION 2: CA INTERMEDIATE NOTES (ALL 6 PAPERS • ₹29 WHOLE-TIME ACCESS) */
           <div className="bg-zinc-900/75 backdrop-blur-xl border border-amber-500/25 rounded-3xl p-6 sm:p-8 shadow-2xl">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-gradient-to-r from-amber-500/10 via-zinc-900 to-emerald-500/10 border border-amber-500/25 mb-6">
               <div>
@@ -1477,7 +1509,6 @@ export default function Home() {
               )}
             </div>
 
-            {/* PAPER FILTER PILLS */}
             <div className="flex flex-wrap gap-2 mb-6">
               {CA_INTER_PAPERS_LIST.map((paperItem) => (
                 <button
@@ -1560,7 +1591,6 @@ export default function Home() {
             </div>
           </div>
         ) : (
-          /* SECTION 1: STRICT TOPIC-WISE & MIXED AI PAPER GENERATOR */
           <div className="bg-zinc-900/75 backdrop-blur-xl border border-white/10 rounded-3xl p-6 sm:p-10 shadow-2xl">
             <div className="flex flex-wrap justify-between items-center gap-2 mb-6 pb-4 border-b border-white/10">
               <p className="text-sm text-gray-300">
@@ -1820,13 +1850,13 @@ export default function Home() {
                     <div className="flex items-center gap-2 text-emerald-400 font-semibold">
                       <CheckCircle2 className="w-5 h-5 shrink-0" />
                       <span>
-                        {activeBank.topic} ({activeBank.data.questions.length} Qs • {activeBank.targetMarks || 30} Marks) Ready!
+                        {activeBank.topic} ({activeQuestions.length} Qs • {activeBank.targetMarks || 30} Marks) Ready!
                       </span>
                     </div>
                     <span className="text-xs text-gray-400">
-                      {user.isPro || user.isAdmin || user.downloadedTopicIds.includes(activeBank.id)
-                        ? "✓ Unlocked Paper"
-                        : `PDF download uses 1 of ${freeDownloadsRemaining} free credits`}
+                      {activeSolutions.length > 0
+                        ? "✓ Answer Key Ready"
+                        : "⏳ Compiling Answer Key in background..."}
                     </span>
                   </div>
 
@@ -1853,7 +1883,9 @@ export default function Home() {
                         <CheckCircle2 className="w-7 h-7 text-emerald-400" />
                         <div>
                           <p className="font-bold text-sm text-white">2. ICAI Suggested Answers PDF</p>
-                          <p className="text-xs text-gray-400">Step-by-Step Working Notes</p>
+                          <p className="text-xs text-gray-400">
+                            {activeSolutions.length > 0 ? "Step-by-Step Working Notes" : "Preparing Working Notes..."}
+                          </p>
                         </div>
                       </div>
                       <Download className="w-5 h-5 text-emerald-400" />
@@ -1869,7 +1901,7 @@ export default function Home() {
                             previewTab === "QUESTIONS" ? "bg-blue-600 text-white" : "bg-white/5 text-gray-400 hover:text-white"
                           }`}
                         >
-                          Questions ({activeBank.data.questions.length})
+                          Questions ({activeQuestions.length})
                         </button>
                         <button
                           onClick={() => {
@@ -1880,7 +1912,7 @@ export default function Home() {
                             previewTab === "SOLUTIONS" ? "bg-emerald-600 text-white" : "bg-white/5 text-gray-400 hover:text-white"
                           }`}
                         >
-                          ICAI Keyword Answer Key
+                          ICAI Keyword Answer Key ({activeSolutions.length})
                         </button>
                       </div>
 
@@ -1890,7 +1922,7 @@ export default function Home() {
                             const nextState = !showAllAnswersKey;
                             setShowAllAnswersKey(nextState);
                             const map: Record<number, boolean> = {};
-                            activeBank.data.questions.forEach((q: any) => {
+                            activeQuestions.forEach((q: any) => {
                               map[q.qNo] = nextState;
                             });
                             setRevealedAnswers(map);
@@ -1905,14 +1937,14 @@ export default function Home() {
 
                     <div className="max-h-[420px] overflow-y-auto space-y-4 pr-1">
                       {previewTab === "QUESTIONS"
-                        ? activeBank.data.questions.map((q: any, idx: number) => {
+                        ? activeQuestions.map((q: any, idx: number) => {
                             const isLockedPreview =
                               !user.isPro &&
                               !user.isAdmin &&
                               !user.downloadedTopicIds.includes(activeBank.id) &&
                               idx >= 2;
 
-                            const matchingSol = activeBank.data.solutions.find((s: any) => s.qNo === q.qNo);
+                            const matchingSol = activeSolutions.find((s: any) => s.qNo === q.qNo);
                             const isRevealed = !!revealedAnswers[q.qNo];
 
                             return (
@@ -1933,19 +1965,19 @@ export default function Home() {
 
                                 {isLockedPreview ? (
                                   <div className="mt-2 text-xs text-amber-400 font-semibold">
-                                    🔒 Download PDF above to unlock Q{q.qNo}–Q{activeBank.data.questions.length}
+                                    🔒 Download PDF above to unlock Q{q.qNo}–Q{activeQuestions.length}
                                   </div>
                                 ) : (
-                                  matchingSol && (
-                                    <div className="mt-3 pt-2 border-t border-white/5">
-                                      <button
-                                        onClick={() => setRevealedAnswers({ ...revealedAnswers, [q.qNo]: !isRevealed })}
-                                        className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer font-semibold"
-                                      >
-                                        {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                                        {isRevealed ? "Hide Answer Key" : "Show Answer & Highlighted ICAI Keywords"}
-                                      </button>
-                                      {isRevealed && (
+                                  <div className="mt-3 pt-2 border-t border-white/5">
+                                    <button
+                                      onClick={() => setRevealedAnswers({ ...revealedAnswers, [q.qNo]: !isRevealed })}
+                                      className="text-xs text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer font-semibold"
+                                    >
+                                      {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                      {isRevealed ? "Hide Answer Key" : "Show Answer & Highlighted ICAI Keywords"}
+                                    </button>
+                                    {isRevealed && (
+                                      matchingSol ? (
                                         <div className="mt-2 p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/25 text-xs text-gray-200 space-y-2">
                                           {matchingSol.provisionOrFormula && (
                                             <p className="text-blue-300 font-bold">
@@ -1959,42 +1991,54 @@ export default function Home() {
                                             Final Answer: {renderHighlightedKeywords(matchingSol.finalAnswer)}
                                           </p>
                                         </div>
-                                      )}
-                                    </div>
-                                  )
+                                      ) : (
+                                        <div className="mt-2 p-3 rounded-xl bg-white/5 text-xs text-gray-400 flex items-center gap-2">
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                                          Compiling detailed ICAI answer & working notes in background...
+                                        </div>
+                                      )
+                                    )}
+                                  </div>
                                 )}
                               </div>
                             );
                           })
-                        : activeBank.data.solutions.map((s: any, idx: number) => {
-                            const isLockedPreview =
-                              !user.isPro &&
-                              !user.isAdmin &&
-                              !user.downloadedTopicIds.includes(activeBank.id) &&
-                              idx >= 2;
+                        : activeSolutions.length === 0 ? (
+                            <div className="p-8 text-center text-xs text-gray-400 flex flex-col items-center gap-2">
+                              <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
+                              <span>Compiling ICAI Suggested Answers & Working Notes...</span>
+                            </div>
+                          ) : (
+                            activeSolutions.map((s: any, idx: number) => {
+                              const isLockedPreview =
+                                !user.isPro &&
+                                !user.isAdmin &&
+                                !user.downloadedTopicIds.includes(activeBank.id) &&
+                                idx >= 2;
 
-                            return (
-                              <div key={s.qNo} className="p-4 rounded-xl bg-zinc-900/90 border border-emerald-500/20">
-                                <p className="text-xs font-bold text-emerald-400 mb-1.5">Answer to Q{s.qNo}:</p>
-                                <div className={isLockedPreview ? "blur-xs select-none" : ""}>
-                                  {s.provisionOrFormula && (
-                                    <p className="text-xs text-blue-300 font-semibold mb-1.5">{s.provisionOrFormula}</p>
+                              return (
+                                <div key={s.qNo} className="p-4 rounded-xl bg-zinc-900/90 border border-emerald-500/20">
+                                  <p className="text-xs font-bold text-emerald-400 mb-1.5">Answer to Q{s.qNo}:</p>
+                                  <div className={isLockedPreview ? "blur-xs select-none" : ""}>
+                                    {s.provisionOrFormula && (
+                                      <p className="text-xs text-blue-300 font-semibold mb-1.5">{s.provisionOrFormula}</p>
+                                    )}
+                                    <p className="text-xs text-gray-200 whitespace-pre-line leading-relaxed mb-2">
+                                      {renderHighlightedKeywords(s.workingNotes)}
+                                    </p>
+                                    <p className="text-xs font-bold text-white bg-emerald-500/10 border border-emerald-500/20 px-3 py-2 rounded-lg">
+                                      Final Answer: {renderHighlightedKeywords(s.finalAnswer)}
+                                    </p>
+                                  </div>
+                                  {isLockedPreview && (
+                                    <p className="mt-2 text-xs text-amber-400 font-semibold">
+                                      🔒 Download Answer Key PDF above to view complete solution
+                                    </p>
                                   )}
-                                  <p className="text-xs text-gray-200 whitespace-pre-line leading-relaxed mb-2">
-                                    {renderHighlightedKeywords(s.workingNotes)}
-                                  </p>
-                                  <p className="text-xs font-bold text-white bg-emerald-500/10 border border-emerald-500/20 px-3 py-2 rounded-lg">
-                                    Final Answer: {renderHighlightedKeywords(s.finalAnswer)}
-                                  </p>
                                 </div>
-                                {isLockedPreview && (
-                                  <p className="mt-2 text-xs text-amber-400 font-semibold">
-                                    🔒 Download Answer Key PDF above to view complete solution
-                                  </p>
-                                )}
-                              </div>
-                            );
-                          })}
+                              );
+                            })
+                          )}
                     </div>
                   </div>
                 </motion.div>
