@@ -34,7 +34,7 @@ const ADMIN_EMAILS = ["nishantkumar35830@gmail.com"];
 const ADMIN_TELEGRAM_IDS = ["8820731972"];
 
 const MAX_FREE_TOPICS = 2;
-const RAZORPAY_LINK = "https://rzp.io/rzp/icaiforge-pro";
+const RAZORPAY_LINK = "https://rzp.io/rzp/CHVO76LB";
 
 const ICAI_SYLLABUS: Record<string, Record<string, string[]>> = {
   "CA Foundation": {
